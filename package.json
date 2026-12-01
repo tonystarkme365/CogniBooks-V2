@@ -26,6 +26,7 @@
     "@vitejs/plugin-react": "4.3.4",
     "netlify-cli": "^27.20.1",
     "typescript": "5.4.5",
-    "vite": "^5.4.14"
+    "vite": "^5.4.14",
+    "wrangler": "^3.0.0"
   }
 }

@@ -1,0 +1,1 @@
+Keep every reasoning block brief (3–4 sentences max) and execute one concrete tool call at a time; never read package-lock.json or binary/cache files.
