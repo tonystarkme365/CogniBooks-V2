@@ -8,6 +8,6 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "rules": [
-    { "type": "Data", "globs": ["**/*.pdf"] }
+    { "type": "Data", "globs": ["**/*.pdf"], "fallthrough": false }
   ]
 }

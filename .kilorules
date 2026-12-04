@@ -1,1 +1,7 @@
 Keep every reasoning block brief (3–4 sentences max) and execute one concrete tool call at a time; never read package-lock.json or binary/cache files.
+
+Cloudflare CLI + GUI Rule:
+- Use `npx wrangler deploy`, `npx wrangler secret put`, `npx wrangler tail` for CLI operations
+- Use Playwright MCP (browser_open, browser_click, browser_type, browser_snapshot) for dash.cloudflare.com GUI inspection
+- Save screenshots to `screenshots/` and inspect via `subagent_type: "vision"`
+- Verify build locally first: `npm ci && npm run build && npx wrangler deploy --dry-run` (all must exit 0)
