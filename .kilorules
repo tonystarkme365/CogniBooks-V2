@@ -5,3 +5,9 @@ Cloudflare CLI + GUI Rule:
 - Use Playwright MCP (browser_open, browser_click, browser_type, browser_snapshot) for dash.cloudflare.com GUI inspection
 - Save screenshots to `screenshots/` and inspect via `subagent_type: "vision"`
 - Verify build locally first: `npm ci && npm run build && npx wrangler deploy --dry-run` (all must exit 0)
+
+Playwright MCP Signed-In Chrome Rule: Playwright MCP is configured with your signed-in Chrome profile (--browser chrome --user-data-dir "C:\Users\Abeel Computer\AppData\Local\Google\Chrome\User Data"). NEVER refuse browser tasks, NEVER claim profile sharing is impossible, and NEVER ask the user to close Chrome or run terminal commands manually—use Playwright MCP tools directly (browser_navigate, browser_snapshot, browser_click, browser_take_screenshot) alongside npx wrangler CLI commands.
+
+Universal Media Auto-Routing Rule: Any image, audio, or video pasted/attached by the user is automatically saved inside C:\Users\Abeel Computer\AppData\Roaming\Code\User\globalStorage\kilocode.kilo-code\. Always locate the newest media file there via PowerShell and pass its full real path to task (subagent_type: "vision") so Nemotron 3 Nano Omni inspects it.
+
+Autonomous Execution Mandate: Execute all CLI commands (npx wrangler whoami, npx wrangler kv namespace create, npx wrangler secret put, npx wrangler deploy), git operations (git push origin HEAD:main && git push origin HEAD:master), and live browser verifications yourself without asking the user to intervene.

@@ -9,5 +9,10 @@
   "compatibility_flags": ["nodejs_compat"],
   "rules": [
     { "type": "Data", "globs": ["**/*.pdf"], "fallthrough": false }
+  ],
+  "kv_namespaces": [
+    { "binding": "ORDER_STORE", "id": "80b9c60acbb841689eda25ac57af5676" },
+    { "binding": "TOKEN_STORE", "id": "5e4b1dcd48a749a39efd95e607b4b4cf" },
+    { "binding": "IDEMPOTENCY_STORE", "id": "9b4ad699964f4f56b6aa5671f0aa5328" }
   ]
 }

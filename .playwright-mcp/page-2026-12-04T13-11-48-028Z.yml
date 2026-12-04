@@ -1,0 +1,54 @@
+- generic [ref=f20e2]:
+  - generic [ref=f20e3]:
+    - link "Skip to content" [ref=f20e4] [cursor=pointer]:
+      - /url: "#start-of-content"
+    - banner [ref=f20e6]
+  - main [ref=f20e9]:
+    - generic [ref=f20e10]:
+      - generic [ref=f20e12]:
+        - img "Cloudflare logo" [ref=f20e14]
+        - paragraph [ref=f20e15]:
+          - text: Sign in to
+          - strong [ref=f20e16]: GitHub
+          - text: to continue to
+          - strong [ref=f20e17]: Cloudflare
+      - generic [ref=f20e18]:
+        - generic [ref=f20e19]:
+          - generic [ref=f20e20]:
+            - generic [ref=f20e21]: Username or email address
+            - textbox "Username or email address" [active] [ref=f20e22]
+          - generic [ref=f20e23]:
+            - generic [ref=f20e24]: Password
+            - textbox "Password" [ref=f20e25]
+            - link "Forgot password?" [ref=f20e26] [cursor=pointer]:
+              - /url: /password_reset
+          - button "Sign in" [ref=f20e28] [cursor=pointer]
+        - generic [ref=f20e29]:
+          - generic [ref=f20e30]: or
+          - button "Continue with Google" [ref=f20e33] [cursor=pointer]
+          - button "Continue with Apple" [ref=f20e37] [cursor=pointer]
+      - generic [ref=f20e40]:
+        - paragraph [ref=f20e42]:
+          - text: New to GitHub?
+          - link "Create an account" [ref=f20e43] [cursor=pointer]:
+            - /url: /join?return_to=%2Flogin%2Foauth%2Fauthorize%3Fclient_id%3DOv23liL24uoNpZpeuEsq%26prompt%3Dselect_account%26redirect_uri%3Dhttps%253A%252F%252Foidc.iam.cfapi.net%252Fapi%252Fv1%252Fsso%252Fcallback%26scope%3Duser%253Aemail%26state%3Dcom.cloudflare.iam.sso.github.state%253Aa842ca16-ee1d-4d11-974b-427d73dbdf9a&source=oauth
+        - paragraph [ref=f20e45]:
+          - button "Sign in with a passkey" [ref=f20e46] [cursor=pointer]
+  - contentinfo [ref=f20e49]:
+    - list [ref=f20e50]:
+      - listitem [ref=f20e51]:
+        - link "Terms" [ref=f20e52] [cursor=pointer]:
+          - /url: https://docs.github.com/site-policy/github-terms/github-terms-of-service
+      - listitem [ref=f20e53]:
+        - link "Privacy" [ref=f20e54] [cursor=pointer]:
+          - /url: https://docs.github.com/site-policy/privacy-policies/github-privacy-statement
+      - listitem [ref=f20e55]:
+        - link "Docs" [ref=f20e56] [cursor=pointer]:
+          - /url: https://docs.github.com
+      - listitem [ref=f20e57]:
+        - link "Contact GitHub Support" [ref=f20e58] [cursor=pointer]:
+          - /url: https://support.github.com
+      - listitem [ref=f20e59]:
+        - button "Manage cookies" [ref=f20e61] [cursor=pointer]
+      - listitem [ref=f20e62]:
+        - button "Do not share my personal information" [ref=f20e64] [cursor=pointer]

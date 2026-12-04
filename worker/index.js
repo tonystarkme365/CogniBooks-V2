@@ -27,7 +27,7 @@ const pdfMap = {
 };
 
 function base64urlEncode(str) {
-  return Buffer.from(str).toString('base64')
+  return btoa(str)
     .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
@@ -35,7 +35,7 @@ function base64urlDecode(str) {
   str = str.replace(/-/g, '+').replace(/_/g, '/');
   const pad = str.length % 4;
   if (pad) str += '='.repeat(4 - pad);
-  return Buffer.from(str, 'base64').toString();
+  return atob(str);
 }
 
 function parseDuration(str) {
@@ -46,8 +46,26 @@ function parseDuration(str) {
   return value * unit;
 }
 
-// JWT functions using env.JWT_SECRET
-function signJWT(payload, expiresIn = '15m', singleUse = false, secret) {
+// Web Crypto HMAC-SHA256 for JWT
+async function hmacSha256(secret, message) {
+  const encoder = new TextEncoder();
+  const keyData = encoder.encode(secret);
+  const messageData = encoder.encode(message);
+  
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyData,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+  
+  const signature = await crypto.subtle.sign('HMAC', key, messageData);
+  return btoa(String.fromCharCode(...new Uint8Array(signature)));
+}
+
+// JWT functions using Web Crypto
+async function signJWT(payload, expiresIn = '15m', singleUse = false, secret) {
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
   const exp = now + parseDuration(expiresIn);
@@ -58,26 +76,22 @@ function signJWT(payload, expiresIn = '15m', singleUse = false, secret) {
   
   const encodedHeader = base64urlEncode(JSON.stringify(header));
   const encodedClaims = base64urlEncode(JSON.stringify(claims));
-  const signature = crypto.createHmac('sha256', secret)
-    .update(`${encodedHeader}.${encodedClaims}`)
-    .digest('base64');
+  const signingInput = `${encodedHeader}.${encodedClaims}`;
+  const signature = await hmacSha256(secret, signingInput);
   const encodedSig = base64urlEncode(signature);
   
   const token = `${encodedHeader}.${encodedClaims}.${encodedSig}`;
   return token;
 }
 
-function verifyJWT(token, secret) {
+async function verifyJWT(token, secret) {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     
     const [header, claims, signature] = parts;
-    const expectedSig = base64urlEncode(
-      crypto.createHmac('sha256', secret)
-        .update(`${header}.${claims}`)
-        .digest('base64')
-    );
+    const signingInput = `${header}.${claims}`;
+    const expectedSig = base64urlEncode(await hmacSha256(secret, signingInput));
     
     if (signature !== expectedSig) return null;
     
@@ -85,8 +99,7 @@ function verifyJWT(token, secret) {
     
     if (payload.exp < Math.floor(Date.now() / 1000)) return null;
     if (payload.singleUse) {
-      // For single-use, we would need a store; we'll skip for stateless
-      // In production, use KV to track used tokens
+      // Check TOKEN_STORE KV for usage
     }
     
     return payload;
@@ -122,7 +135,7 @@ function buildTransakUrl({ amount, orderId, token, transakApiKey }) {
   return `https://global.transak.com/?${params.toString()}`;
 }
 
-function buildMoonPayUrl({ amount, orderId, token, moonpayApiKey, moonpaySecretKey }) {
+async function buildMoonPayUrl({ amount, orderId, token, moonpayApiKey, moonpaySecretKey }) {
   const params = new URLSearchParams({
     apiKey: moonpayApiKey,
     baseCurrencyCode: 'usd',
@@ -134,23 +147,62 @@ function buildMoonPayUrl({ amount, orderId, token, moonpayApiKey, moonpaySecretK
     externalTransactionId: orderId,
   });
   if (moonpaySecretKey) {
-    const signature = crypto.createHmac('sha256', moonpaySecretKey)
-      .update(params.toString())
-      .digest('hex');
-    params.set('signature', signature);
+    const signature = await hmacSha256(moonpaySecretKey, params.toString());
+    params.set('signature', Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(params.toString())))).map(b => b.toString(16).padStart(2, '0')).join(''));
   }
   return `https://buy.moonpay.com/?${params.toString()}`;
 }
 
-// Mock provider verification
-async function verifyPaymentWithProvider(provider, paymentId, expectedAmount) {
+// Provider verification
+async function verifyPaymentWithProvider(provider, paymentId, expectedAmount, env) {
   console.log(`[WEBHOOK] Verifying payment ${paymentId} for provider ${provider}, amount ${expectedAmount}`);
-  // In production, implement actual API calls to PayBis/Transak/MoonPay
-  return true; // Mock: always verify
+  
+  switch (provider) {
+    case 'paybis': {
+      if (!env.PAYBIS_API_KEY) return false;
+      try {
+        const res = await fetch(`https://api.paybis.com/v1/orders/${paymentId}`, {
+          headers: { 'Authorization': `Bearer ${env.PAYBIS_API_KEY}` }
+        });
+        const data = await res.json();
+        return data.status === 'completed' && 
+               Math.abs(data.amount - expectedAmount) < 0.01 &&
+               data.wallet_address?.toLowerCase() === WALLET.toLowerCase();
+      } catch { return false; }
+    }
+    case 'transak': {
+      if (!env.TRANSAK_API_KEY) return false;
+      try {
+        const res = await fetch(`https://api.transak.com/api/v1/order/${paymentId}`, {
+          headers: { 'api-key': env.TRANSAK_API_KEY }
+        });
+        const data = await res.json();
+        return data.status === 'COMPLETED' &&
+               data.crypto_currency === 'USDC' &&
+               data.network === 'polygon' &&
+               data.wallet_address?.toLowerCase() === WALLET.toLowerCase();
+      } catch { return false; }
+    }
+    case 'moonpay': {
+      if (!env.MOONPAY_API_KEY) return false;
+      try {
+        const res = await fetch(`https://api.moonpay.com/v3/transactions/${paymentId}`, {
+          headers: { 'Authorization': `Bearer ${env.MOONPAY_API_KEY}` }
+        });
+        const data = await res.json();
+        return data.type === 'crypto_purchase_completed' &&
+               data.crypto_currency === 'usdc' &&
+               data.network === 'polygon' &&
+               data.wallet_address?.toLowerCase() === WALLET.toLowerCase();
+      } catch { return false; }
+    }
+    default:
+      return false;
+  }
 }
 
-// Coinbase session token generator
-function generateCDPToken(payload, cdpApiKeyName, cdpApiKeyPrivateKey) {
+// Coinbase session token generator (uses ES256 - requires Web Crypto sign)
+async function generateCDPToken(payload, cdpApiKeyName, cdpApiKeyPrivateKey) {
   const header = {
     alg: 'ES256',
     typ: 'JWT',
@@ -164,19 +216,64 @@ function generateCDPToken(payload, cdpApiKeyName, cdpApiKeyPrivateKey) {
     sub: cdpApiKeyName,
     aud: 'coinbase',
     iat: now,
-    exp: now + 300, // 5 minutes
+    exp: now + 300,
   };
   
-  const encodedHeader = Buffer.from(JSON.stringify(header)).toString('base64url');
-  const encodedClaims = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const encodedHeader = base64urlEncode(JSON.stringify(header));
+  const encodedClaims = base64urlEncode(JSON.stringify(claims));
   const signingInput = `${encodedHeader}.${encodedClaims}`;
   
-  const sign = crypto.createSign('SHA256');
-  sign.update(signingInput);
-  sign.end();
-  const signature = sign.sign(cdpApiKeyPrivateKey, 'base64url');
+  // Import private key for ES256
+  const privateKey = await crypto.subtle.importKey(
+    'pkcs8',
+    str2ab(cdpApiKeyPrivateKey),
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
   
-  return `${encodedHeader}.${encodedClaims}.${signature}`;
+  const signature = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    privateKey,
+    new TextEncoder().encode(signingInput)
+  );
+  
+  const encodedSig = base64urlEncode(btoa(String.fromCharCode(...new Uint8Array(signature))));
+  
+  return `${encodedHeader}.${encodedClaims}.${encodedSig}`;
+}
+
+function str2ab(str) {
+  const buf = new ArrayBuffer(str.length);
+  const bufView = new Uint8Array(buf);
+  for (let i = 0, strLen = str.length; i < strLen; i++) {
+    bufView[i] = str.charCodeAt(i);
+  }
+  return buf;
+}
+
+// KV helper functions
+async function kvGet(store, key) {
+  const value = await store.get(key);
+  return value ? JSON.parse(value) : null;
+}
+
+async function kvPut(store, key, value, expirationTtl) {
+  await store.put(key, JSON.stringify(value), { expirationTtl });
+}
+
+async function kvDelete(store, key) {
+  await store.delete(key);
+}
+
+async function kvList(store, prefix) {
+  const list = await store.list({ prefix });
+  const results = [];
+  for (const key of list.keys) {
+    const value = await store.get(key.name);
+    if (value) results.push(JSON.parse(value));
+  }
+  return results;
 }
 
 // Main fetch handler
@@ -187,10 +284,8 @@ export default {
     
     // Handle API routes
     if (path.startsWith('/api/') || path.startsWith('/.netlify/functions/')) {
-      // Extract handler name from path
       const handlerName = path.split('/').pop();
       
-      // Route to appropriate handler
       switch (handlerName) {
         case 'create-order':
           return handleCreateOrder(request, env);
@@ -210,10 +305,6 @@ export default {
       }
     }
     
-    // Serve static assets (including PDFs via asset binding)
-    // For PDFs, we let the asset binding serve them directly (if they are in dist)
-    // But our download handlers will fetch PDFs from asset binding and stream them.
-    // For all other routes, fall back to asset serving (SPA)
     return env.ASSETS.fetch(request);
   }
 };
@@ -241,23 +332,29 @@ async function handleCreateOrder(request, env) {
       return new Response(JSON.stringify({ error: 'Invalid email address' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
     }
     
-    // Create order (using KV or in-memory for demo)
-    // In production, use ORDER_STORE KV
-    const order = createOrder({
-      productId,
+    const order = {
+      id: crypto.randomUUID(),
+      productId: parseInt(productId),
       email,
       name: name.trim(),
       amount: product.price,
       provider: 'paybis',
-    });
+      status: 'pending',
+      paymentId: null,
+      createdAt: Date.now(),
+      completedAt: null,
+    };
     
-    // Generate JWT for payment session (15 min expiry)
-    const paymentToken = signJWT({ orderId: order.id, productId: product.id, amount: product.price }, '15m', false, env.JWT_SECRET);
+    // Store in ORDER_STORE KV
+    await kvPut(env.ORDER_STORE, `order:${order.id}`, order);
+    await kvPut(env.ORDER_STORE, `order:payment:${order.id}`, order);
+    await kvPut(env.ORDER_STORE, `order:email:${email}:${order.id}`, order);
     
-    // Build payment URLs
+    const paymentToken = await signJWT({ orderId: order.id, productId: product.id, amount: product.price }, '15m', false, env.JWT_SECRET);
+    
     const paybisUrl = buildPayBisUrl({ amount: product.price, orderId: order.id, token: paymentToken, paybisApiKey: env.PAYBIS_API_KEY || '' });
     const transakUrl = buildTransakUrl({ amount: product.price, orderId: order.id, token: paymentToken, transakApiKey: env.TRANSAK_API_KEY || '' });
-    const moonpayUrl = buildMoonPayUrl({ amount: product.price, orderId: order.id, token: paymentToken, moonpayApiKey: env.MOONPAY_API_KEY || '', moonpaySecretKey: env.MOONPAY_SECRET_KEY || '' });
+    const moonpayUrl = await buildMoonPayUrl({ amount: product.price, orderId: order.id, token: paymentToken, moonpayApiKey: env.MOONPAY_API_KEY || '', moonpaySecretKey: env.MOONPAY_SECRET_KEY || '' });
     
     return new Response(JSON.stringify({
       orderId: order.id,
@@ -278,24 +375,33 @@ async function handlePaymentWebhook(request, env) {
   const url = new URL(request.url);
   const { token, paymentId, status, amount, provider } = Object.fromEntries(url.searchParams);
   
+  // Idempotency check
+  if (paymentId) {
+    const idempotencyKey = `webhook:${provider}:${paymentId}`;
+    const existing = await env.IDEMPOTENCY_STORE.get(idempotencyKey);
+    if (existing) {
+      return new Response(JSON.stringify({ received: true, duplicate: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  }
+  
   // Handle direct callback without token (PayBis/Transak standard flow)
   if (!token && paymentId) {
-    const order = await getOrderByPaymentId(paymentId);
-    if (order) return handleVerifiedPayment(order, paymentId, provider, env);
+    const orders = await kvList(env.ORDER_STORE, `order:payment:`);
+    const order = orders.find(o => o.paymentId === paymentId);
+    if (order) return handleVerifiedPayment(order, paymentId, provider, env, request);
     return new Response(JSON.stringify({ error: 'Order not found for payment' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
   }
   
-  // Verify our JWT token
   if (!token) {
     return new Response(JSON.stringify({ error: 'Missing token' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
   }
   
-  const payload = verifyJWT(token, env.JWT_SECRET);
+  const payload = await verifyJWT(token, env.JWT_SECRET);
   if (!payload) {
     return new Response(JSON.stringify({ error: 'Invalid or expired token' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
   }
   
-  const order = await getOrder(payload.orderId);
+  const order = await kvGet(env.ORDER_STORE, `order:${payload.orderId}`);
   if (!order) {
     return new Response(JSON.stringify({ error: 'Order not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
   }
@@ -304,49 +410,50 @@ async function handlePaymentWebhook(request, env) {
     return new Response(JSON.stringify({ error: `Order already ${order.status}` }), { status: 400, headers: { 'Content-Type': 'application/json' } });
   }
   
-  // Verify amount matches
   const paidAmount = amount ? parseFloat(amount) : payload.amount;
   if (Math.abs(paidAmount - order.amount) > 0.01) {
     return new Response(JSON.stringify({ error: 'Amount mismatch' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
   }
   
-  // Verify with provider if paymentId provided
   if (paymentId) {
-    const verified = await verifyPaymentWithProvider(provider || order.provider, paymentId, order.amount);
+    const verified = await verifyPaymentWithProvider(provider || order.provider, paymentId, order.amount, env);
     if (!verified) {
       return new Response(JSON.stringify({ error: 'Payment verification failed' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
     }
   }
   
-  return handleVerifiedPayment(order, paymentId, provider || order.provider, env);
+  return handleVerifiedPayment(order, paymentId, provider || order.provider, env, request);
 }
 
-async function handleVerifiedPayment(order, paymentId, provider, env) {
-  // Update order (using KV in production)
-  const updated = updateOrder(order.id, {
-    status: 'completed',
-    paymentId,
-    completedAt: Date.now(),
-  });
+async function handleVerifiedPayment(order, paymentId, provider, env, request) {
+  const updated = { ...order, status: 'completed', paymentId, completedAt: Date.now() };
   
-  if (!updated) {
-    return new Response(JSON.stringify({ error: 'Failed to update order' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  await kvPut(env.ORDER_STORE, `order:${order.id}`, updated);
+  if (paymentId) await kvPut(env.ORDER_STORE, `order:payment:${paymentId}`, updated);
+  await kvPut(env.ORDER_STORE, `order:email:${order.email}:${order.id}`, updated);
+  
+  // Mark idempotency
+  if (paymentId) {
+    await env.IDEMPOTENCY_STORE.put(`webhook:${provider}:${paymentId}`, 'completed', { expirationTtl: 86400 * 7 });
   }
   
-  // Generate download token (24h expiry, single-use)
-  const downloadToken = signJWT(
+  const downloadToken = await signJWT(
     { orderId: order.id, productId: order.productId },
     '24h',
     true,
     env.JWT_SECRET
   );
   
+  // Store single-use token in TOKEN_STORE
+  const tokenPayload = await verifyJWT(downloadToken, env.JWT_SECRET);
+  if (tokenPayload?.jti) {
+    await kvPut(env.TOKEN_STORE, `token:${tokenPayload.jti}`, { used: false, exp: tokenPayload.exp }, 86400);
+  }
+  
   const downloadUrl = `${new URL(request.url).origin}/.netlify/functions/download-pdf?token=${downloadToken}`;
   
-  // Send email with download link
   await sendDownloadEmail(order.email, downloadUrl, getProduct(order.productId)?.title || 'Your eBook');
   
-  // Redirect to success page with download token
   const redirectUrl = `${new URL(request.url).origin}/#success?token=${downloadToken}`;
   
   return new Response(null, {
@@ -366,13 +473,13 @@ async function handleOrderStatus(request, env) {
   
   let order;
   if (token) {
-    const payload = verifyJWT(token, env.JWT_SECRET);
+    const payload = await verifyJWT(token, env.JWT_SECRET);
     if (!payload) {
       return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
     }
-    order = await getOrder(payload.orderId);
+    order = await kvGet(env.ORDER_STORE, `order:${payload.orderId}`);
   } else {
-    order = await getOrder(orderId);
+    order = await kvGet(env.ORDER_STORE, `order:${orderId}`);
   }
   
   if (!order) {
@@ -382,7 +489,7 @@ async function handleOrderStatus(request, env) {
   const product = getProduct(order.productId);
   let downloadUrl = null;
   if (order.status === 'completed') {
-    const downloadToken = signJWT(
+    const downloadToken = await signJWT(
       { orderId: order.id, productId: order.productId },
       '24h',
       true,
@@ -407,13 +514,12 @@ async function handleRecoverDownload(request, env) {
     return new Response(JSON.stringify({ error: 'Missing orderId or email' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
   }
   
-  let orders;
+  let orders = [];
   if (orderId) {
-    const order = await getOrder(orderId);
+    const order = await kvGet(env.ORDER_STORE, `order:${orderId}`);
     orders = order ? [order] : [];
   } else {
-    // In production, use KV to query by email
-    orders = []; // placeholder
+    orders = await kvList(env.ORDER_STORE, `order:email:${email}:`);
   }
   
   if (orders.length === 0) {
@@ -425,20 +531,20 @@ async function handleRecoverDownload(request, env) {
     return new Response(JSON.stringify({ error: 'No completed orders found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
   }
   
-  // Re-issue download tokens for completed orders
-  const results = completedOrders.map(order => {
-    const downloadToken = signJWT(
+  const results = completedOrders.map(async (order) => {
+    const downloadToken = await signJWT(
       { orderId: order.id, productId: order.productId },
       '24h',
       true,
       env.JWT_SECRET
     );
     const downloadUrl = `${new URL(request.url).origin}/.netlify/functions/download-pdf?token=${downloadToken}`;
-    // In production, send email via sendDownloadEmail
     return { orderId: order.id, downloadUrl };
   });
   
-  return new Response(JSON.stringify({ orders: results }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const resolvedResults = await Promise.all(results);
+  
+  return new Response(JSON.stringify({ orders: resolvedResults }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
 async function handleDownload(request, env) {
@@ -449,22 +555,36 @@ async function handleDownload(request, env) {
     return new Response(JSON.stringify({ error: 'Missing download token' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
   }
   
-  const payload = verifyJWT(token, env.JWT_SECRET);
+  const payload = await verifyJWT(token, env.JWT_SECRET);
   if (!payload) {
     return new Response(JSON.stringify({ error: 'Invalid or expired download token' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
   }
   
-  // For single-use, we would check KV; here we skip for stateless demo
+  // Check single-use token in TOKEN_STORE
+  if (payload.singleUse && payload.jti) {
+    const tokenEntry = await kvGet(env.TOKEN_STORE, `token:${payload.jti}`);
+    if (!tokenEntry || tokenEntry.used) {
+      return new Response(JSON.stringify({ error: 'Download token already used' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+    }
+  }
   
   const product = getProduct(payload.productId);
   if (!product) {
     return new Response(JSON.stringify({ error: 'Product not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
   }
   
-  // Check if PDF exists in our map
   const pdfBuffer = pdfMap[product.pdfPath];
   if (!pdfBuffer) {
     return new Response(JSON.stringify({ error: 'PDF file not found on server' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+  }
+  
+  // Mark token as used
+  if (payload.singleUse && payload.jti) {
+    const tokenEntry = await kvGet(env.TOKEN_STORE, `token:${payload.jti}`);
+    if (tokenEntry) {
+      tokenEntry.used = true;
+      await kvPut(env.TOKEN_STORE, `token:${payload.jti}`, tokenEntry, 86400);
+    }
   }
   
   const filename = `${product.title.replace(FILENAME_SANITIZE_REGEX, '_')}.pdf`;
@@ -503,8 +623,7 @@ async function handleCoinbaseSession(request, env) {
       return new Response(JSON.stringify({ error: 'Invalid amount' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
     }
     
-    // Generate CDP session token
-    const sessionToken = generateCDPToken({
+    const sessionToken = await generateCDPToken({
       addresses: [{
         address: WALLET,
         blockchains: ['polygon'],
@@ -517,7 +636,6 @@ async function handleCoinbaseSession(request, env) {
       partnerUserId: `order_${Date.now()}`,
     }, env.CDP_API_KEY_NAME, env.CDP_API_KEY_PRIVATE_KEY);
     
-    // Build Coinbase Onramp URL
     const params = new URLSearchParams({
       sessionToken,
       defaultAsset: 'USDC',
@@ -529,7 +647,6 @@ async function handleCoinbaseSession(request, env) {
     
     const coinbaseUrl = `https://coinbase.com/buy?${params.toString()}`;
     
-    // Redirect to Coinbase Onramp
     return new Response(null, {
       status: 302,
       headers: {
@@ -543,7 +660,7 @@ async function handleCoinbaseSession(request, env) {
   }
 }
 
-// Utility functions (copied from netlify functions)
+// Utility functions
 
 function getProduct(id) {
   const products = [
@@ -556,42 +673,9 @@ function getProduct(id) {
   return products.find(p => p.id === parseInt(id));
 }
 
-function createOrder({ productId, email, name, amount, provider }) {
-  // In production, use ORDER_STORE KV
-  return {
-    id: crypto.randomUUID(),
-    productId: parseInt(productId),
-    email,
-    name,
-    amount: parseFloat(amount),
-    provider,
-    status: 'pending',
-    paymentId: null,
-    createdAt: Date.now(),
-    completedAt: null,
-  };
-}
-
-async function getOrder(id) {
-  // In production, use ORDER_STORE KV
-  return null;
-}
-
-async function getOrderByPaymentId(paymentId) {
-  // In production, use ORDER_STORE KV
-  return null;
-}
-
-function updateOrder(id, updates) {
-  // In production, use ORDER_STORE KV
-  return null;
-}
-
 async function sendDownloadEmail(email, downloadUrl, productTitle) {
+  // In production, integrate with Resend/SendGrid
   console.log(`[EMAIL] Download link sent to ${email} for "${productTitle}"`);
   console.log(`[EMAIL] Download URL: ${downloadUrl}`);
   return true;
 }
-
-// crypto is available globally in Cloudflare Workers
-const crypto = globalThis.crypto;
